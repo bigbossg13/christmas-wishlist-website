@@ -49,7 +49,9 @@ $('#tundo').onclick = () => { const f = undoFn; undoFn = null; $('#toast').class
 document.addEventListener('click', e => { const b = e.target.closest('[data-close]'); if (b) b.closest('dialog').close(); });
 
 /* ------------------------------------------------------------------ config checks */
-const C = window.WISHLIST_CONFIG || {};
+const C = {...(window.WISHLIST_CONFIG || {})};
+// Accept the URL however it was copied, e.g. with a trailing /rest/v1/.
+if (C.supabaseUrl) C.supabaseUrl = String(C.supabaseUrl).trim().replace(/\/(rest|auth)\/v1\/?$/, '').replace(/\/+$/, '');
 function keyProblem(k) {
   if (!k || !C.supabaseUrl) return 'missing';
   if (/^sb_secret_/.test(k)) return 'secret';
