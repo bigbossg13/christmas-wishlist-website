@@ -1,0 +1,16 @@
+name: Privacy tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the database privacy rules
+        run: tests/run-privacy-tests.sh
