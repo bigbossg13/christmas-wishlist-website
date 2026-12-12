@@ -14,3 +14,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check the database privacy rules
         run: tests/run-privacy-tests.sh
+
+  link-lookup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Check the link lookup helper
+        run: FETCH_PRODUCT_TEST=1 deno test --allow-env --allow-net tests/fetch-product.test.ts

@@ -17,13 +17,17 @@
 <dialog id="giftDlg">
   <form id="giftForm" novalidate>
     <h2 id="giftT">Add a gift</h2>
+    <div class="urlrow">
+      <label>Link to the item <small>Paste the store page and we'll fill in the rest</small><input id="fUrl" type="url" inputmode="url" maxlength="2000" placeholder="https://www.example.com/product" autocomplete="off"></label>
+      <button type="button" class="btn2" id="fFill">Fill in from link</button>
+    </div>
+    <p class="msg" id="urlMsg" aria-live="polite"></p>
     <label>What is it?<input id="fName" required maxlength="140" placeholder="e.g. Wireless noise-cancelling headphones" autocomplete="off"></label>
     <div class="two">
       <label>Price (USD)<input id="fPrice" type="number" inputmode="decimal" min="0" step="0.01" placeholder="49.99"></label>
       <label>Category<input id="fCat" list="catList" maxlength="40" placeholder="Tech" autocomplete="off"></label>
     </div>
     <datalist id="catList"></datalist>
-    <label>Link to the item <small>Paste the store page address</small><input id="fUrl" type="url" inputmode="url" maxlength="2000" placeholder="https://www.example.com/product" autocomplete="off"></label>
     <div class="drop" id="drop">
       <div class="prev" id="prev"></div>
       <div>

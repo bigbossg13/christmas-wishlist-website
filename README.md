@@ -4,6 +4,8 @@ A Christmas wishlist website with a separate list for each year. Every gift has 
 
 Everyone has their own account. You can ask to see someone's wishlist, and they choose whether to say yes and which years you can see. People you approve can mark a gift **"I'm getting this"** so nobody buys it twice, and you never see those marks, so your surprises stay surprises.
 
+Paste a store link into the gift form and it fills in the name, price and picture for you. This works on many stores, including Amazon, Nike and Barnes & Noble. Some stores, like Walmart and Etsy, block automated lookups, and some (like Target) load their prices in a way that can't be read. You can always fill in or fix anything yourself.
+
 The site is plain HTML, CSS and JavaScript hosted on GitHub Pages. Accounts, lists and pictures are stored in a free [Supabase](https://supabase.com) project.
 
 ## Privacy
@@ -17,9 +19,10 @@ The privacy rules live in the database ([`supabase/schema.sql`](supabase/schema.
 - **Claims are hidden from the owner.** People who can see a gift can see that it's taken, but not who took it. The owner can't see claims at all.
 - **Declined means declined.** Someone you decline or remove can't keep sending requests unless you let them.
 - **Private pictures.** Pictures are in a private storage bucket. A picture can be opened only by someone allowed to see its gift, through a link that expires after an hour. Photos are re-drawn before upload, which removes hidden data such as GPS location.
+- **Link lookup stays safe.** Only signed-in users can use it, only for public `https://` web pages. It refuses IP addresses, local or internal names, and anything that leads to a private network address (checked again after every redirect). It has time and size limits and sends back only the name, price and picture. Stores see the request coming from Supabase, not from your own internet connection.
 - **Delete your account** from the account menu. This removes your login, profile, lists, pictures, requests and claims.
 
-[`tests/privacy-tests.sql`](tests/privacy-tests.sql) checks all of this with five pretend users trying to reach each other's data (64 checks). The tests run on GitHub automatically on every push. To run them yourself with Postgres installed:
+[`tests/privacy-tests.sql`](tests/privacy-tests.sql) checks all of this with five pretend users trying to reach each other's data (64 checks). [`tests/fetch-product.test.ts`](tests/fetch-product.test.ts) checks the link lookup's page reading and its refusal of private addresses. All tests run on GitHub automatically on every push. To run them yourself with Postgres installed:
 
 ```bash
 tests/run-privacy-tests.sh
@@ -34,7 +37,11 @@ tests/run-privacy-tests.sh
    - **Redirect URLs:** add the same address.
 4. **Connect the site to the project.** Go to **Project Settings > API Keys** and copy the **Project URL** and the **Publishable key** (`sb_publishable_…`, or the older **anon public** key). Put both in [`config.js`](config.js).
    These two values are safe to publish, because the database rules do the protecting. **Never** use the **secret** / **service_role** key; the site refuses to start if you try.
-5. **Turn on GitHub Pages.** In this repo, open **Settings > Pages**, set **Source** to **Deploy from a branch**, choose `main` and `/ (root)`, and click **Save**. After a minute, the site is live at the address in step 3.
+5. **Turn on link lookup** (optional: fills in gifts from a store link).
+   - In Supabase, open **Edge Functions > Deploy a new function > Via Editor**.
+   - Name it exactly `fetch-product`, replace the sample code with all of [`supabase/functions/fetch-product/index.ts`](supabase/functions/fetch-product/index.ts), and click **Deploy function**.
+   - Open the function's **Details** (or **Settings**), turn **off** "Verify JWT with legacy secret" (it may be called "Enforce JWT verification"), and save. The helper checks that the person is signed in itself.
+6. **Turn on GitHub Pages.** In this repo, open **Settings > Pages**, set **Source** to **Deploy from a branch**, choose `main` and `/ (root)`, and click **Save**. After a minute, the site is live at the address in step 3.
 
 ### Good to know
 
@@ -49,4 +56,5 @@ tests/run-privacy-tests.sh
 | `index.html`, `styles.css`, `app.js` | The website |
 | `config.js` | Your Supabase project URL and publishable key |
 | `supabase/schema.sql` | Tables, privacy rules and picture storage. Run once in Supabase. |
-| `tests/` | Privacy tests that run the schema on a local Postgres |
+| `supabase/functions/fetch-product/index.ts` | Link lookup helper (Supabase Edge Function) |
+| `tests/` | Privacy tests for the database, and tests for the link lookup helper |

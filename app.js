@@ -25,7 +25,7 @@ const money = n => '$' + num(n).toLocaleString('en-US', {minimumFractionDigits: 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const safeUrl = u => typeof u === 'string' && /^https:\/\/[^\s<>"']+$/i.test(u) ? u : '';
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return 'Open link'; } };
-const uuid = () => crypto.randomUUID();
+const uuid = () => crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
 const GIFT = `<svg viewBox="0 0 100 100" aria-hidden="true"><ellipse cx="50" cy="93" rx="38" ry="5" fill="#0000001a"/><rect x="14" y="42" width="72" height="50" rx="4" fill="#b3122e"/><rect x="14" y="42" width="72" height="9" fill="#8d0d23"/><rect x="10" y="30" width="80" height="16" rx="4" fill="#d01f3c"/><rect x="10" y="30" width="80" height="5" rx="3" fill="#e8475f"/><rect x="44" y="30" width="12" height="62" fill="#ebbd4e"/><rect x="44" y="30" width="4" height="62" fill="#f6d989"/><path d="M50 30C38 12 22 14 26 24c3 7 16 7 24 6zM50 30c12-18 28-16 24-6-3 7-16 7-24 6z" fill="#ebbd4e"/><circle cx="50" cy="29" r="5" fill="#c99a2b"/></svg>`;
 const GARLAND = (() => {
   const cols = ['#ebbd4e','#ffffff','#0f4d34','#ebbd4e','#f0e2c4','#2f7a58'];
@@ -663,6 +663,7 @@ function openGift(it) {
   pic = {path: it ? it.img_path : null, preview: ''};
   $('#imgMsg').textContent = 'Picture: choose a file, drop one here, or paste a copied image.';
   $('#fErr').textContent = '';
+  $('#urlMsg').textContent = ''; lookupId++;
   showPic();
   $('#giftDlg').showModal();
 }
@@ -704,6 +705,54 @@ $('#giftDlg').addEventListener('close', () => {
   if (unused.length) sb.storage.from(BUCKET).remove(unused);
   fresh = [];
 });
+/* fill the form in from a store link (supabase/functions/fetch-product) */
+let lookupId = 0;
+function normUrl(v) {
+  let url = v.trim();
+  if (!url) return '';
+  url = url.replace(/^http:\/\//i, 'https://');
+  if (!/^https:\/\//i.test(url)) url = 'https://' + url;
+  try { new URL(url); } catch (e) { return ''; }
+  return safeUrl(url);
+}
+async function lookup(force) {
+  const url = normUrl($('#fUrl').value), msg = t => { $('#urlMsg').textContent = t; };
+  if (!url) return msg('Paste a link to the store page first.');
+  const id = ++lookupId, btn = $('#fFill');
+  btn.disabled = true; msg('Reading the store page…');
+  let data = null, problem = '';
+  try {
+    const {data: d, error} = await sb.functions.invoke('fetch-product', {body: {url}});
+    if (error) {
+      try { problem = (await error.context.json()).error; } catch (e) { /* not a JSON error */ }
+      if (!problem && error.context?.status === 401) problem = 'Link lookup needs one more setting: in Supabase, turn off "Verify JWT" for the fetch-product function.';
+      if (!problem) problem = error.name === 'FunctionsFetchError' || error.context?.status === 404
+        ? "Link lookup isn't set up yet. Fill in the details yourself."
+        : "Couldn't read that page. Fill in the details yourself.";
+    } else data = d;
+  } catch (e) { problem = "Couldn't read that page. Fill in the details yourself."; }
+  if (id !== lookupId || !$('#giftDlg').open) return;   // form was closed or another lookup started
+  btn.disabled = false;
+  if (!data) return msg(problem);
+  $('#fUrl').value = url;
+  const got = [];
+  if (data.name && (force || !$('#fName').value.trim())) { $('#fName').value = String(data.name).slice(0, 140); got.push('name'); }
+  if (typeof data.price === 'number' && (force || !$('#fPrice').value)) { $('#fPrice').value = data.price; got.push('price'); }
+  const wantPic = typeof data.image === 'string' && /^data:image\/(jpeg|png|webp|gif|avif);base64,/.test(data.image) && (force || !pic.path);
+  if (wantPic) got.push('picture');
+  const missing = ['name', 'price', 'picture'].filter(k => !got.includes(k) && !(k === 'name' && $('#fName').value) && !(k === 'price' && $('#fPrice').value) && !(k === 'picture' && pic.path));
+  let note = got.length ? `Filled in the ${got.join(', ').replace(/, ([^,]*)$/, ' and $1')} from ${data.site || 'the store'}. Check it looks right.` : 'Nothing new to fill in from that page.';
+  if (missing.length) note += ` Couldn't find the ${missing.join(' or ')}, so add ${missing.length > 1 ? 'them' : 'it'} yourself.`;
+  if (got.includes('price') && data.currency && data.currency !== 'USD') note += ` The price is in ${data.currency}, so change it to dollars if needed.`;
+  msg(note);
+  if (wantPic) {
+    try { await takeImage(await (await fetch(data.image)).blob()); }
+    catch (e) { msg(note + " The picture couldn't be added."); }
+  }
+}
+$('#fFill').onclick = () => lookup(true);
+$('#fUrl').addEventListener('paste', () => setTimeout(() => { if (!$('#fName').value.trim()) lookup(false); }, 0));
+
 $('#giftForm').onsubmit = async e => {
   e.preventDefault();
   if (busy) return;
@@ -713,13 +762,8 @@ $('#giftForm').onsubmit = async e => {
   const pv = $('#fPrice').value.trim();
   const price = pv === '' ? null : Math.round(parseFloat(pv) * 100) / 100;
   if (pv !== '' && !(price >= 0)) return err('Enter the price as a number, like 49.99.');
-  let url = $('#fUrl').value.trim();
-  if (url) {
-    url = url.replace(/^http:\/\//i, 'https://');
-    if (!/^https:\/\//i.test(url)) url = 'https://' + url;
-    try { new URL(url); } catch (er) { return err("That link doesn't look like a web address."); }
-    if (!safeUrl(url)) return err("That link doesn't look like a web address.");
-  }
+  const url = normUrl($('#fUrl').value);
+  if ($('#fUrl').value.trim() && !url) return err("That link doesn't look like a web address.");
   const row = {name, price, url: url || null, category: $('#fCat').value.trim() || 'Other', priority: +$('#fPri').value,
     notes: $('#fNotes').value.trim(), got: $('#fGot').checked, year: +$('#fYear').value, img_path: pic.path};
   $('#fSave').disabled = true;
