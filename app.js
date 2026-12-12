@@ -145,13 +145,26 @@ async function refresh() {
 }
 
 /* ------------------------------------------------------------------ routing + auth */
+// Invite links look like  …/#/ask/<username>. Remember one across sign-up
+// (the confirmation email brings people back without the #part).
+const INVITE_KEY = 'wl-invite';
+function rememberInvite() {
+  const m = location.hash.match(/^#\/?ask\/([a-z0-9_]{3,20})$/i);
+  if (m) try { localStorage.setItem(INVITE_KEY, m[1].toLowerCase()); } catch (e) {}
+}
+const pendingInvite = () => { try { return localStorage.getItem(INVITE_KEY) || ''; } catch (e) { return ''; } };
+const forgetInvite = () => { try { localStorage.removeItem(INVITE_KEY); } catch (e) {} };
+const inviteLink = () => location.origin + location.pathname + '#/ask/' + S.me.username;
+rememberInvite();
+if (pendingInvite()) S.authMode = 'up';
+
 function readRoute() {
   const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
-  if (h === 'people') { S.route = 'people'; }
+  if (h === 'people' || h.startsWith('ask/')) { S.route = 'people'; }
   else if (h.startsWith('u/')) { S.route = 'friend'; S.friendName = h.slice(2).toLowerCase(); }
   else S.route = 'mine';
 }
-window.addEventListener('hashchange', () => { readRoute(); S.cat = 'all'; S.br = 'all'; S.q = ''; S.hideGot = false; S.loaded = false; render(); refresh(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { rememberInvite(); if (!S.me) { if (!S.session) renderAuth(); return; } readRoute(); S.cat = 'all'; S.br = 'all'; S.q = ''; S.hideGot = false; S.loaded = false; render(); refresh(); window.scrollTo(0, 0); });
 let lastFocus = Date.now();
 window.addEventListener('focus', () => { if (S.me && Date.now() - lastFocus > 30e3 && !document.querySelector('dialog[open]')) { lastFocus = Date.now(); refresh(); } });
 
@@ -169,6 +182,8 @@ async function boot() {
     S.me = ok(await sb.from('profiles').select('*').eq('id', uid()).maybeSingle());
   } catch (e) { S.me = null; oops(e, "Couldn't load your account."); }
   if (!S.me) return renderUsername();
+  const inv = pendingInvite();
+  if (inv && !/^#\/?ask\//.test(location.hash)) { location.hash = '#/ask/' + inv; return; }
   readRoute(); S.loaded = false; render(); refresh();
 }
 
@@ -202,6 +217,7 @@ function renderAuth() {
   app.innerHTML = `<header class="band auth">${GARLAND}<div class="wrap">
     <div><h1>Christmas wishlist</h1><p class="lede">A list for every Christmas, sorted by price and by kind of gift, with pictures and links. Shared only with the people you say yes to.</p>${privacyPoints}</div>
     <form class="box" id="authForm" novalidate>
+      ${pendingInvite() && m !== 'recover' ? `<p class="invite"><b>@${esc(pendingInvite())}</b> invited you to see their Christmas wishlist. Create an account (or sign in), and you'll be able to ask with one tap.</p>` : ''}
       ${m === 'in' || m === 'up' ? `<div class="tabs"><button type="button" data-mode="in" aria-pressed="${m === 'in'}">Sign in</button><button type="button" data-mode="up" aria-pressed="${m === 'up'}">Create account</button></div>` : ''}
       ${form}
       <p class="${S.authMsg.startsWith('!') ? 'err' : 'ok'}" id="aMsg">${esc(S.authMsg.replace(/^!/, ''))}</p>
@@ -317,7 +333,7 @@ function listView(nav) {
   const header = `<header class="band">${GARLAND}<div class="wrap">${nav}
     <div class="top"><div><h1>${title}</h1>
       <div class="years" role="group" aria-label="Wishlist year">${years.map(y => `<button type="button" data-y="${y}" aria-pressed="${y === year}">${y}</button>`).join('')}${mine ? '<button type="button" class="new" id="newYear">+ New year</button>' : ''}</div></div>
-      ${mine ? '<button class="add" type="button" id="addBtn">Add a gift</button>' : ''}</div>
+      ${mine ? '<div class="topbtns"><a class="ghost" href="#/people">Share my list</a><button class="add" type="button" id="addBtn">Add a gift</button></div>' : ''}</div>
     <div class="sum"><div><div class="big">${esc(money(total))}</div><div class="subs">${subs}</div></div><div class="bars" role="group" aria-label="Price ranges">${bars}</div></div>
   </div></header>`;
 
@@ -408,8 +424,25 @@ function peopleView(nav) {
   const list = (rows, fn, none) => rows.length ? rows.map(fn).join('') : `<p class="none">${none}</p>`;
 
   return `<header class="band">${GARLAND}<div class="wrap">${nav}<h1>Friends &amp; family</h1>
-    <p class="lede">Ask to see someone's wishlist, and decide who can see yours. Nobody sees anything until it's approved.</p></div></header>
+    <p class="lede">Share your list with a link, ask to see someone else's, and decide who sees what. Nobody sees anything until it's approved.</p></div></header>
   <main class="band"><div class="wrap people">
+    <section class="panel">
+      <h2>Share your list</h2>
+      <p>Send this link to family and friends. They make an account and tap "Ask", their request shows up right below, and you approve it and pick which years they see.</p>
+      <div class="ask"><input id="shareLink" readonly value="${esc(inviteLink())}" aria-label="Your share link"><button class="add" type="button" id="copyLink">Copy link</button>${navigator.share ? '<button class="btn2" type="button" id="shareBtn">Share…</button>' : ''}</div>
+      <p class="msg" id="shareMsg">Or just tell them your username: <b>@${esc(S.me.username)}</b></p>
+      <h2 style="margin-top:28px">Requests for you</h2>
+      ${list(incPending, r => `<div class="person">${who(P(r.requester), 'wants to see your list')}<div class="btns"><button type="button" class="add" style="min-height:42px;font-size:15px;box-shadow:none" data-act="approve" data-id="${esc(r.requester)}">Approve</button><button type="button" class="btn3" data-act="decline" data-id="${esc(r.requester)}">Decline</button></div></div>`, 'No new requests.')}
+      <h2 style="margin-top:28px">Who can see your lists</h2>
+      ${list(incApproved, r => { const ys = yearsFor(r.requester);
+        return `<div class="person">${who(P(r.requester))}<div class="btns"><button type="button" class="btn3" data-act="years" data-id="${esc(r.requester)}">Change years</button><button type="button" class="btn3 danger" data-act="remove" data-id="${esc(r.requester)}">Remove</button></div><div class="yrs">${ys.length ? ys.map(y => `<span>${y}</span>`).join('') : '<span>No years picked, so they see nothing</span>'}</div></div>`; }, 'Nobody yet. Your lists are private until you approve someone.')}
+      ${incDeclined.length ? `<h2 style="margin-top:28px">Declined or removed</h2><p>They can't see anything and can't ask again unless you approve them here.</p>` + incDeclined.map(r => `<div class="person">${who(P(r.requester))}<div class="btns"><button type="button" class="btn3" data-act="approve" data-id="${esc(r.requester)}">Approve after all</button><button type="button" class="btn3" data-act="forget" data-id="${esc(r.requester)}">Let them ask again</button></div></div>`).join('') : ''}
+      <div class="privacy"><h3>What other people can see</h3><ul>
+        <li>Only your username and display name, and only after one of you has sent a request.</li>
+        <li>Your gifts, only for the years you picked for them. Never your email.</li>
+        <li>You never see who is getting which of your gifts. Approved people can see that a gift is taken, not who took it.</li>
+      </ul></div>
+    </section>
     <section class="panel">
       <h2>See someone's wishlist</h2>
       <p>Type their exact username. They'll get a request and can say yes or no.</p>
@@ -419,19 +452,6 @@ function peopleView(nav) {
       ${list(sharedWithMe, r => { const p = P(r.owner); const ys = [...new Set(S.gIn.filter(g => g.owner === r.owner).map(g => g.year))].sort((a, b) => b - a);
         return `<div class="person">${who(p, ys.length ? ys.join(', ') : 'no years shared yet')}<div class="btns">${ys.length && p ? `<a class="add" style="display:inline-flex;align-items:center;text-decoration:none;min-height:42px;font-size:15px;box-shadow:none" href="#/u/${encodeURIComponent(p.username)}">Open list</a>` : ''}</div></div>`; }, 'Nobody has shared a list with you yet.')}
       ${waiting.length ? `<h2 style="margin-top:28px">Your requests</h2>` + waiting.map(r => `<div class="person">${who(P(r.owner), r.status === 'pending' ? 'waiting for an answer' : 'not shared with you')}<div class="btns">${r.status === 'pending' ? `<button type="button" class="btn3" data-act="cancelreq" data-id="${esc(r.owner)}">Cancel request</button>` : ''}</div></div>`).join('') : ''}
-    </section>
-    <section class="panel">
-      <h2>Requests for you</h2>
-      ${list(incPending, r => `<div class="person">${who(P(r.requester), 'wants to see your list')}<div class="btns"><button type="button" class="add" style="min-height:42px;font-size:15px;box-shadow:none" data-act="approve" data-id="${esc(r.requester)}">Approve</button><button type="button" class="btn3" data-act="decline" data-id="${esc(r.requester)}">Decline</button></div></div>`, 'No new requests.')}
-      <h2 style="margin-top:28px">Who can see your lists</h2>
-      ${list(incApproved, r => { const ys = yearsFor(r.requester);
-        return `<div class="person">${who(P(r.requester))}<div class="btns"><button type="button" class="btn3" data-act="years" data-id="${esc(r.requester)}">Change years</button><button type="button" class="btn3 danger" data-act="remove" data-id="${esc(r.requester)}">Remove</button></div><div class="yrs">${ys.length ? ys.map(y => `<span>${y}</span>`).join('') : '<span>No years picked, so they see nothing</span>'}</div></div>`; }, 'Nobody yet. Your lists are private.')}
-      ${incDeclined.length ? `<h2 style="margin-top:28px">Declined or removed</h2><p>They can't see anything and can't ask again unless you approve them here.</p>` + incDeclined.map(r => `<div class="person">${who(P(r.requester))}<div class="btns"><button type="button" class="btn3" data-act="approve" data-id="${esc(r.requester)}">Approve after all</button><button type="button" class="btn3" data-act="forget" data-id="${esc(r.requester)}">Let them ask again</button></div></div>`).join('') : ''}
-      <div class="privacy"><h3>What other people can see</h3><ul>
-        <li>Only your username and display name, and only after one of you has sent a request.</li>
-        <li>Your gifts, only for the years you picked for them. Never your email.</li>
-        <li>You never see who is getting which of your gifts. Approved people can see that a gift is taken, not who took it.</li>
-      </ul></div>
     </section>
   </div></main><footer class="band"><div class="wrap">Removing someone takes their access away right away, including the pictures.</div></footer>`;
 }
@@ -458,6 +478,20 @@ function wire() {
   $('#sort')?.addEventListener('change', e => { S.sort = e.target.value; saveUi(); render(); });
   $('#hideGot')?.addEventListener('change', e => { S.hideGot = e.target.checked; render(); });
   $('#findForm')?.addEventListener('submit', findPerson);
+  $('#copyLink')?.addEventListener('click', async () => {
+    const link = inviteLink(), msg = $('#shareMsg');
+    try { await navigator.clipboard.writeText(link); }
+    catch (e) { const i = $('#shareLink'); i.focus(); i.select(); try { document.execCommand('copy'); } catch (er) {} }
+    msg.textContent = 'Link copied. Paste it into a text, email or family chat.';
+  });
+  $('#shareBtn')?.addEventListener('click', () => navigator.share({title: 'My Christmas wishlist', text: `Here's my Christmas wishlist. Make an account and ask to see it, and I'll approve you.`, url: inviteLink()}).catch(() => {}));
+  // Arrived from someone's invite link: look them up straight away.
+  const ask = location.hash.match(/^#\/?ask\/([a-z0-9_]{3,20})$/i)?.[1]?.toLowerCase();
+  if (S.route === 'people' && S.loaded && ask && S.inviteDone !== ask) {
+    S.inviteDone = ask; forgetInvite();
+    if (ask === S.me.username) $('#found').innerHTML = '<p class="msg">This is your own share link. Send it to the people you want to share your list with.</p>';
+    else { $('#findName').value = ask; findPerson({preventDefault() {}}); $('#findForm').scrollIntoView({block: 'center'}); }
+  }
   const main = app.querySelector('main');
   if (main) main.onclick = onAction;
 }
@@ -506,7 +540,7 @@ async function onAction(e) {
         b.disabled = true;
         const {error} = await sb.from('access_requests').insert({owner: id});
         if (error && error.code !== '23505') { b.disabled = false; return oops(error); }
-        $('#found').innerHTML = `<p class="ok">${error ? 'You\'ve already asked them.' : 'Request sent. You\'ll see their list here once they approve it.'}</p>`;
+        toast(error ? 'You\'ve already asked them.' : 'Request sent. Their list shows up here once they approve it.');
         return refresh();
       }
     }
@@ -527,7 +561,6 @@ async function findPerson(e) {
   out.innerHTML = `<div class="person"><div class="who"><b>${esc(nameOf(p))}</b><small>@${esc(p.username)}</small></div><div class="btns">${
     existing ? `<span class="none">${existing.status === 'approved' ? 'Already shared with you' : 'Request already sent'}</span>` : `<button type="button" class="add" style="min-height:42px;font-size:15px;box-shadow:none" data-act="sendreq" data-id="${esc(p.id)}">Ask to see their list</button>`
   }</div></div>`;
-  out.onclick = onAction;
 }
 
 /* ------------------------------------------------------------------ dialogs */
