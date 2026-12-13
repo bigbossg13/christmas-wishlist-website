@@ -5,10 +5,10 @@
 
 -- ------------------------------------------------------------ test helpers
 create schema t;
-grant usage on schema t to anon, authenticated;
+grant usage on schema t to anon, authenticated, service_role;
 create table t.passed (n serial, msg text);
-grant insert on t.passed to anon, authenticated;
-grant usage on sequence t.passed_n_seq to anon, authenticated;
+grant insert on t.passed to anon, authenticated, service_role;
+grant usage on sequence t.passed_n_seq to anon, authenticated, service_role;
 
 -- check that a condition holds
 create function t.ok(cond boolean, msg text) returns void language plpgsql as $$
@@ -35,7 +35,7 @@ begin
   if n <> expected then raise exception 'FAILED: % (changed % rows, expected %)', msg, n, expected; end if;
   insert into t.passed (msg) values (msg);
 end $$;
-grant execute on all functions in schema t to anon, authenticated;
+grant execute on all functions in schema t to anon, authenticated, service_role;
 
 -- people
 insert into auth.users (id, email) values
@@ -192,6 +192,55 @@ select t.ok((select count(*) from public.profiles where username = 'bob') = 0, '
 select t.changes($$delete from public.claims$$, 0, 'cannot unclaim someone else''s claim');
 select t.refused($$insert into public.claims (item_id) values ('11111111-0000-0000-0000-000000000001')$$,
   'a gift can only be claimed once');
+
+-- ------------------------------------------------------------ view-only links
+:as_alice
+insert into public.share_links (years) values ('{2026}');
+select t.refused($$insert into public.share_links (years) values ('{2025}')$$, 'one view-only link per person');
+:as_bob
+select t.refused($$insert into public.share_links (token, years) values ('0000000000000000000000000000000000000000000000000000000000000000', '{2026}')$$,
+  'nobody can choose their own (guessable) link code');
+select t.refused($$insert into public.share_links (owner, years) values ('a0000000-0000-0000-0000-000000000001', '{2025}')$$,
+  'cannot make a link for someone else''s list');
+select t.ok((select count(*) from public.share_links) = 0, 'cannot see other people''s links');
+select t.changes($$update public.share_links set years = '{2025,2026}'$$, 0, 'cannot change someone else''s link');
+select t.changes($$delete from public.share_links$$, 0, 'cannot turn off someone else''s link');
+select t.refused(format('select public.public_pictures(%L)', (select 'x')), 'signed-in users cannot look up picture files either');
+reset role;
+select token as alice_token from public.share_links where owner = :alice \gset
+:as_anon
+select t.refused($$select * from public.share_links$$, 'signed-out visitors cannot list links');
+select t.ok(jsonb_array_length(public.public_list(:'alice_token') -> 'items') = 2, 'anyone with the link sees the chosen year');
+select t.ok(not exists (select 1 from jsonb_array_elements(public.public_list(:'alice_token') -> 'items') e where (e ->> 'year')::int = 2025),
+  'the link shows no other years');
+select t.ok(public.public_list(:'alice_token') ->> 'owner' = 'Alice', 'the link shows the owner''s display name');
+select t.ok(public.public_list(:'alice_token')::text !~* 'claim|example\.com|a0000000|b0000000|\.jpg'
+  and public.public_list(:'alice_token')::text !~ '"alice"',
+  'the link never shows claims, emails, user ids, usernames or picture files');
+select t.ok((select count(*) from jsonb_array_elements(public.public_list(:'alice_token') -> 'items') e where (e ->> 'has_picture')::boolean) = 1,
+  'the link says which gifts have pictures');
+select t.refused(format('select public.public_pictures(%L)', :'alice_token'), 'link visitors cannot look up picture files');
+select t.ok(public.public_list('not-a-code') is null, 'a wrong link shows nothing');
+select t.ok(public.public_list(substr(:'alice_token', 1, 63) || '0') is null or :'alice_token' like '%0', 'an almost-right link shows nothing');
+select t.ok(public.public_list(upper(:'alice_token')) is null, 'link codes must match exactly');
+select t.refused($$select public.find_profile('alice')$$, 'link visitors still cannot look people up');
+select t.ok((select count(*) from storage.objects) = 0, 'link visitors cannot read picture storage directly');
+reset role; set role service_role;
+select t.ok(public.public_pictures(:'alice_token') = jsonb_build_object('11111111-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000001/x.jpg'),
+  'the pictures helper gets only the pictures of the years the link shows');
+select t.ok(public.public_pictures(repeat('0', 64)) = '{}'::jsonb, 'the pictures helper gets nothing for a wrong link');
+:as_alice
+update public.share_links set years = '{2025,2026}';
+:as_anon
+select t.ok(jsonb_array_length(public.public_list(:'alice_token') -> 'items') = 3, 'owner can change which years the link shows');
+:as_alice
+delete from public.share_links;
+:as_anon
+select t.ok(public.public_list(:'alice_token') is null, 'a turned-off link stops working immediately');
+:as_alice
+insert into public.share_links (years) values ('{2026}');
+select t.ok((select token from public.share_links) <> :'alice_token', 'a new link gets a new code');
+select t.ok((select token from public.share_links) ~ '^[0-9a-f]{64}$', 'link codes are 64 random characters');
 
 -- ------------------------------------------------------------ taking access away
 :as_alice

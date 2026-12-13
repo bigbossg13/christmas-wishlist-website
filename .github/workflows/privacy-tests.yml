@@ -15,7 +15,7 @@ jobs:
       - name: Check the database privacy rules
         run: tests/run-privacy-tests.sh
 
-  link-lookup:
+  helpers:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,3 +24,5 @@ jobs:
           deno-version: v2.x
       - name: Check the link lookup helper
         run: FETCH_PRODUCT_TEST=1 deno test --allow-env --allow-net tests/fetch-product.test.ts
+      - name: Check the view-only link pictures helper
+        run: PUBLIC_PICTURES_TEST=1 deno test --allow-env tests/public-pictures.test.ts

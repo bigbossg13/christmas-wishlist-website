@@ -3,7 +3,8 @@
 
 create role anon nologin;
 create role authenticated nologin;
-grant usage on schema public to anon, authenticated;
+create role service_role nologin bypassrls;
+grant usage on schema public to anon, authenticated, service_role;
 
 -- Supabase grants everything on new public tables/functions to these roles by
 -- default; mimic that so the tests prove schema.sql takes it away again.

@@ -110,6 +110,9 @@ async function loadSocial() {
     sb.from('grants').select('*').eq('viewer', me)
   ]);
   S.inc = ok(inc); S.out = ok(out); S.gOut = ok(gOut); S.gIn = ok(gIn);
+  // View-only link (needs supabase/updates/001-view-only-links.sql).
+  const link = await sb.from('share_links').select('token, years').eq('owner', me).maybeSingle();
+  S.linkReady = !link.error; S.link = link.error ? null : link.data;
   const ids = [...new Set([...S.inc.map(r => r.requester), ...S.out.map(r => r.owner)])];
   S.people = new Map();
   if (ids.length) ok(await sb.from('profiles').select('id, username, display_name').in('id', ids)).forEach(p => S.people.set(p.id, p));
@@ -164,9 +167,13 @@ function readRoute() {
   else if (h.startsWith('u/')) { S.route = 'friend'; S.friendName = h.slice(2).toLowerCase(); }
   else S.route = 'mine';
 }
-window.addEventListener('hashchange', () => { rememberInvite(); if (!S.me) { if (!S.session) renderAuth(); return; } readRoute(); S.cat = 'all'; S.br = 'all'; S.q = ''; S.hideGot = false; S.loaded = false; render(); refresh(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => {
+  const view = location.hash.match(VIEW_RE);
+  if (view) { window.scrollTo(0, 0); return showPublic(view[1]); }
+  if (S.route === 'public') { S.route = 'mine'; return boot(); }
+  rememberInvite(); if (!S.me) { if (!S.session) renderAuth(); return; } readRoute(); S.cat = 'all'; S.br = 'all'; S.q = ''; S.hideGot = false; S.loaded = false; render(); refresh(); window.scrollTo(0, 0); });
 let lastFocus = Date.now();
-window.addEventListener('focus', () => { if (S.me && Date.now() - lastFocus > 30e3 && !document.querySelector('dialog[open]')) { lastFocus = Date.now(); refresh(); } });
+window.addEventListener('focus', () => { if (S.me && S.route !== 'public' && Date.now() - lastFocus > 30e3 && !document.querySelector('dialog[open]')) { lastFocus = Date.now(); refresh(); } });
 
 sb.auth.onAuthStateChange((event, session) => {
   if (event === 'PASSWORD_RECOVERY') S.recovery = true;
@@ -176,7 +183,29 @@ sb.auth.onAuthStateChange((event, session) => {
   if (event === 'INITIAL_SESSION' || changed || event === 'PASSWORD_RECOVERY') setTimeout(boot, 0);
 });
 
+const VIEW_RE = /^#\/?view\/([0-9a-f]{64})$/;
+const viewLink = token => location.origin + location.pathname + '#/view/' + token;
+
+// Someone opened a view-only link: no sign-in needed.
+async function showPublic(token) {
+  S.route = 'public'; S.loaded = false; S.pub = null; S.pubUrls = {}; S.cat = 'all'; S.br = 'all'; S.q = ''; S.hideGot = false;
+  render();
+  const {data, error} = await sb.rpc('public_list', {p_token: token});
+  if (S.route !== 'public') return;
+  if (!error && data) {
+    S.pub = {owner: String(data.owner || 'Someone'), years: (data.years || []).map(Number).sort((a, b) => b - a), items: data.items || []};
+    S.fyear = S.pub.years.includes(NOW) ? NOW : S.pub.years[0];
+  }
+  S.loaded = true; render();
+  if (S.pub && S.pub.items.some(i => i.has_picture)) {
+    const r = await sb.functions.invoke('public-pictures', {body: {token}}).catch(() => ({}));
+    if (S.route === 'public' && r && r.data && r.data.urls) { S.pubUrls = r.data.urls; render(); }
+  }
+}
+
 async function boot() {
+  const view = location.hash.match(VIEW_RE);
+  if (view) return showPublic(view[1]);
   if (!S.session || S.recovery) { S.me = null; return renderAuth(); }
   try {
     S.me = ok(await sb.from('profiles').select('*').eq('id', uid()).maybeSingle());
@@ -278,6 +307,10 @@ function renderUsername() {
 
 /* ------------------------------------------------------------------ main render */
 function render() {
+  if (S.route === 'public') {
+    app.innerHTML = listView(`<nav aria-label="Main"><a href="#/" class="me">Make your own wishlist</a></nav>`);
+    return wire();
+  }
   if (!S.me) return;
   const pending = S.inc.filter(r => r.status === 'pending').length;
   const nav = `<nav aria-label="Main">
@@ -296,25 +329,32 @@ function ownYears() {
 }
 
 function listView(nav) {
-  const mine = S.route === 'mine';
+  const mine = S.route === 'mine', pub = S.route === 'public';
   const fr = S.fr;
   if (!S.loaded) return `<header class="band">${GARLAND}<div class="wrap">${nav}<h1>${mine ? 'Christmas wishlist' : 'Loading…'}</h1></div></header><div class="loading">Unwrapping…</div>`;
-  if (!mine && (!fr.profile || !fr.years.length)) {
+  if (pub && !S.pub) {
+    return `<header class="band">${GARLAND}<div class="wrap">${nav}<h1>This link isn't working</h1><p class="lede">It may have been turned off or replaced. Ask the person who sent it for a new one.</p></div></header>
+      <main class="band"><div class="wrap empty">${GIFT}</div></main>`;
+  }
+  const owner = pub ? S.pub.owner : nameOf(fr.profile);
+  if (!mine && !pub && (!fr.profile || !fr.years.length)) {
     return `<header class="band">${GARLAND}<div class="wrap">${nav}<h1>Wishlist not shared with you</h1><p class="lede">Either this person hasn't approved you yet, or they haven't picked any years for you to see.</p></div></header>
       <main class="band"><div class="wrap empty">${GIFT}<a class="btn2" href="#/people" style="display:inline-flex;align-items:center;text-decoration:none">Go to Friends &amp; family</a></div></main>`;
   }
-  const years = mine ? ownYears() : fr.years;
+  const years = mine ? ownYears() : pub ? S.pub.years : fr.years;
   if (mine && !years.includes(+S.year)) S.year = NOW;
   const year = mine ? +S.year : S.fyear;
-  const all = (mine ? S.my.items : fr.items).filter(i => i.year === year);
+  const all = (mine ? S.my.items : pub ? S.pub.items : fr.items).filter(i => i.year === year);
   const total = all.reduce((a, i) => a + num(i.price), 0);
-  const claimedByMe = mine ? [] : all.filter(i => fr.claims.get(i.id) === uid());
+  const claimedByMe = mine || pub ? [] : all.filter(i => fr.claims.get(i.id) === uid());
 
   let subs;
   if (!all.length) subs = `<span>Nothing on the ${year} list yet</span>`;
   else if (mine) {
     const got = all.filter(i => i.got).length, left = all.filter(i => !i.got).reduce((a, i) => a + num(i.price), 0);
     subs = `<span><b>${all.length}</b> ${all.length === 1 ? 'gift' : 'gifts'} on the ${year} list</span><span><b>${got}</b> received</span><span><b>${esc(money(left))}</b> still to get</span>`;
+  } else if (pub) {
+    subs = `<span><b>${all.length}</b> ${all.length === 1 ? 'gift' : 'gifts'} on the ${year} list</span>`;
   } else {
     const spend = claimedByMe.reduce((a, i) => a + num(i.price), 0);
     subs = `<span><b>${all.length}</b> ${all.length === 1 ? 'gift' : 'gifts'} on the ${year} list</span><span>You're getting <b>${claimedByMe.length}</b>${claimedByMe.length ? ` (${esc(money(spend))})` : ''}</span>`;
@@ -323,7 +363,7 @@ function listView(nav) {
   const maxN = Math.max(1, ...counts.map(c => c.n));
   const bars = counts.map(c => `<button type="button" class="bar" data-br="${c.b.k}" aria-pressed="${S.br === c.b.k}"><span>${c.b.l}</span><span class="tr"><span class="fl" style="width:${c.n / maxN * 100}%"></span></span><small>${c.n} · ${esc(money(c.sum))}</small></button>`).join('')
     + `<p class="hint">${S.br === 'all' ? 'Tap a price range to show only those gifts' : 'Showing one price range. Tap it again to show all.'}</p>`;
-  const title = mine ? 'Christmas wishlist' : `${esc(nameOf(fr.profile))}'s wishlist`;
+  const title = mine ? 'Christmas wishlist' : `${esc(owner)}'s wishlist`;
 
   const catCount = {};
   all.forEach(i => { catCount[i.category || 'Other'] = (catCount[i.category || 'Other'] || 0) + 1; });
@@ -341,7 +381,7 @@ function listView(nav) {
     <div class="seg" role="group" aria-label="Group by"><button type="button" data-g="price" aria-pressed="${S.group === 'price'}">By price</button><button type="button" data-g="cat" aria-pressed="${S.group === 'cat'}">By category</button></div>
     <input type="search" id="q" placeholder="Search gifts" aria-label="Search gifts" value="${esc(S.q)}">
     <select id="sort" aria-label="Sort">${[['price-asc','Price: low to high'],['price-desc','Price: high to low'],['pri','Most wanted first'],['new','Newest first'],['name','Name A–Z']].map(([v, l]) => `<option value="${v}" ${S.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <label class="chk"><input type="checkbox" id="hideGot" ${S.hideGot ? 'checked' : ''}> ${mine ? 'Hide gifts I got' : 'Hide gifts already taken'}</label>
+    <label class="chk"><input type="checkbox" id="hideGot" ${S.hideGot ? 'checked' : ''}> ${mine ? 'Hide gifts I got' : pub ? 'Hide gifts they already have' : 'Hide gifts already taken'}</label>
     <div class="chips" role="group" aria-label="Item category"><button type="button" data-c="all" aria-pressed="${S.cat === 'all'}">All categories<span>${all.length}</span></button>${cats.map(c => `<button type="button" data-c="${esc(c)}" aria-pressed="${S.cat === c}">${esc(c)}<span>${catCount[c]}</span></button>`).join('')}</div>
   </div></div>` : '';
 
@@ -352,13 +392,13 @@ function listView(nav) {
       body = `<div class="empty">${GIFT}<h2>Your ${year} list is empty</h2><p>Add the first gift with its picture, price and a link to where it's sold. It'll be sorted into price ranges and categories for you.</p><button type="button" class="add" data-act="add">Add a gift</button>`
         + (prev ? `<button type="button" class="btn2" data-act="copy" data-from="${prev}">Copy gifts I didn't get from ${prev}</button>` : '')
         + (S.my.years.has(year) && year !== NOW ? `<button type="button" class="btn2" data-act="rmyear">Remove the ${year} list</button>` : '') + '</div>';
-    } else body = `<div class="empty">${GIFT}<h2>Nothing here yet</h2><p>${esc(nameOf(fr.profile))} hasn't added any gifts to their ${year} list. Check back later.</p></div>`;
+    } else body = `<div class="empty">${GIFT}<h2>Nothing here yet</h2><p>${esc(owner)} hasn't added any gifts to their ${year} list. Check back later.</p></div>`;
   } else {
     const q = S.q.trim().toLowerCase();
-    const taken = i => mine ? i.got : (i.got || fr.claims.has(i.id));
+    const taken = i => mine || pub ? i.got : (i.got || fr.claims.has(i.id));
     const vis = all.filter(i => (S.cat === 'all' || (i.category || 'Other') === S.cat)
       && (S.br === 'all' || bracket(num(i.price)).k === S.br)
-      && (!S.hideGot || !taken(i) || (!mine && fr.claims.get(i.id) === uid()))
+      && (!S.hideGot || !taken(i) || (!mine && !pub && fr.claims.get(i.id) === uid()))
       && (!q || [i.name, i.category, i.notes, i.url].join(' ').toLowerCase().includes(q)));
     const sorters = {
       'price-asc': (a, b) => num(a.price) - num(b.price),
@@ -378,15 +418,19 @@ function listView(nav) {
   }
   const foot = mine
     ? 'Add a photo by choosing a file, dragging one in, or pasting a copied image into the gift form. Only you can see your lists until you approve someone on the Friends &amp; family page.'
-    : `Only ${esc(nameOf(fr.profile))} and the people they approved can see this list. ${esc(nameOf(fr.profile))} can't see who is getting what.`;
+    : pub ? `${esc(owner)} shared this list with a private link. Buying something from it? Make an account and ask ${esc(owner)} to approve you, so you can mark gifts "I'm getting this" and nobody buys the same thing.`
+    : `Only ${esc(owner)} and the people they approved can see this list. ${esc(owner)} can't see who is getting what.`;
   return header + ctl + `<main class="band"><div class="wrap">${body}</div></main><footer class="band"><div class="wrap">${foot}</div></footer>`;
 }
 
 function card(i, mine) {
-  const src = imgUrl(i.img_path), url = safeUrl(i.url), p = i.priority || 2, id = esc(i.id);
-  const claimer = mine ? null : S.fr.claims.get(i.id);
-  let ribbon = '', acts;
-  if (mine) {
+  const pub = S.route === 'public';
+  const src = pub ? (S.pubUrls[i.id] || '') : imgUrl(i.img_path), url = safeUrl(i.url), p = i.priority || 2, id = esc(i.id);
+  const claimer = mine || pub ? null : S.fr.claims.get(i.id);
+  let ribbon = '', acts = '';
+  if (pub) {
+    if (i.got) ribbon = '<span class="ribbon">Already received</span>';
+  } else if (mine) {
     if (i.got) ribbon = '<span class="ribbon">Got it</span>';
     acts = `<button type="button" class="gt" data-act="got" data-id="${id}">${i.got ? 'Not yet' : 'Got it'}</button><button type="button" data-act="edit" data-id="${id}">Edit</button><button type="button" data-act="del" data-id="${id}">Delete</button>`;
   } else if (i.got) {
@@ -399,16 +443,16 @@ function card(i, mine) {
     ribbon = '<span class="ribbon">Someone\'s getting this</span>';
     acts = '<span class="note">Already taken</span>';
   } else acts = `<button type="button" class="claim" data-act="claim" data-id="${id}">I'm getting this</button>`;
-  const dim = mine ? i.got : (i.got || (claimer && claimer !== uid()));
+  const dim = mine || pub ? i.got : (i.got || (claimer && claimer !== uid()));
   return `<article class="card${i.got ? ' got' : ''}${dim ? ' dim' : ''}">
-    <div class="pic">${src ? `<img src="${esc(src)}" alt="${esc(i.name)}" loading="lazy" referrerpolicy="no-referrer">` : GIFT}</div>
+    <div class="pic">${src && /^https:\/\//.test(src) || src.startsWith('blob:') ? `<img src="${esc(src)}" alt="${esc(i.name)}" loading="lazy" referrerpolicy="no-referrer">` : GIFT}</div>
     ${ribbon}
     <div class="body">
       <div class="meta"><span>${esc(i.category || 'Other')}</span><span class="p${p}">${PRI[p]}</span></div>
       <h3>${esc(i.name)}</h3>
       <div class="row"><b class="price">${i.price === null ? 'No price' : esc(money(i.price))}</b>${url ? `<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(host(url))} ↗</a>` : ''}</div>
       ${i.notes ? `<p class="notes">${esc(i.notes)}</p>` : ''}
-      <div class="acts">${acts}</div>
+      ${acts ? `<div class="acts">${acts}</div>` : ''}
     </div></article>`;
 }
 
@@ -431,6 +475,14 @@ function peopleView(nav) {
       <p>Send this link to family and friends. They make an account and tap "Ask", their request shows up right below, and you approve it and pick which years they see.</p>
       <div class="ask"><input id="shareLink" readonly value="${esc(inviteLink())}" aria-label="Your share link"><button class="add" type="button" id="copyLink">Copy link</button>${navigator.share ? '<button class="btn2" type="button" id="shareBtn">Share…</button>' : ''}</div>
       <p class="msg" id="shareMsg">Or just tell them your username: <b>@${esc(S.me.username)}</b></p>
+      <h2 style="margin-top:28px">View-only link</h2>
+      ${!S.linkReady ? `<p>View-only links need a one-time database update. Run <code>supabase/updates/001-view-only-links.sql</code> in the Supabase SQL Editor (see the README).</p>`
+        : S.link ? `<p>Anyone with this link can see your ${esc(S.link.years.slice().sort((a, b) => b - a).join(', '))} list without signing in. They can't see or mark which gifts are taken. Only send it to people you trust, because they could pass it on.</p>
+      <div class="ask"><input id="viewLink" readonly value="${esc(viewLink(S.link.token))}" aria-label="Your view-only link"><button class="add" type="button" id="copyView">Copy link</button></div>
+      <p class="msg" id="viewMsg"></p>
+      <div class="btns" style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn3" data-act="vyears">Change years</button><button type="button" class="btn3" data-act="vnew">Make a new link</button><button type="button" class="btn3 danger" data-act="voff">Turn off</button></div>`
+        : `<p>Want someone to see your list without making an account? Make a private link. Anyone who has it can look but can't mark gifts as taken. You can turn it off any time.</p>
+      <button type="button" class="btn2" data-act="von">Make a view-only link</button>`}
       <h2 style="margin-top:28px">Requests for you</h2>
       ${list(incPending, r => `<div class="person">${who(P(r.requester), 'wants to see your list')}<div class="btns"><button type="button" class="add" style="min-height:42px;font-size:15px;box-shadow:none" data-act="approve" data-id="${esc(r.requester)}">Approve</button><button type="button" class="btn3" data-act="decline" data-id="${esc(r.requester)}">Decline</button></div></div>`, 'No new requests.')}
       <h2 style="margin-top:28px">Who can see your lists</h2>
@@ -484,6 +536,12 @@ function wire() {
     catch (e) { const i = $('#shareLink'); i.focus(); i.select(); try { document.execCommand('copy'); } catch (er) {} }
     msg.textContent = 'Link copied. Paste it into a text, email or family chat.';
   });
+  $('#copyView')?.addEventListener('click', async () => {
+    const link = $('#viewLink').value;
+    try { await navigator.clipboard.writeText(link); }
+    catch (e) { const i = $('#viewLink'); i.focus(); i.select(); try { document.execCommand('copy'); } catch (er) {} }
+    $('#viewMsg').textContent = 'Link copied. Anyone you send it to can see your list without signing in.';
+  });
   $('#shareBtn')?.addEventListener('click', () => navigator.share({title: 'My Christmas wishlist', text: `Here's my Christmas wishlist. Make an account and ask to see it, and I'll approve you.`, url: inviteLink()}).catch(() => {}));
   // Arrived from someone's invite link: look them up straight away.
   const ask = location.hash.match(/^#\/?ask\/([a-z0-9_]{3,20})$/i)?.[1]?.toLowerCase();
@@ -535,6 +593,18 @@ async function onAction(e) {
         ok(await sb.from('access_requests').update({status: 'declined'}).eq('owner', uid()).eq('requester', id)); toast('Access removed'); refresh();
       });
       case 'forget': ok(await sb.from('access_requests').delete().eq('owner', uid()).eq('requester', id)); toast('They can send a new request now.'); return refresh();
+      case 'von': return openLinkYears(null);
+      case 'vyears': return openLinkYears(S.link);
+      case 'vnew': return confirmBox('Make a new link?', 'Your current view-only link stops working right away. Send the new one to anyone who should still see your list.', 'Make new link', async () => {
+        const years = S.link.years;
+        ok(await sb.from('share_links').delete().eq('owner', uid()));
+        ok(await sb.from('share_links').insert({years}));
+        toast('New link made. The old one no longer works.'); refresh();
+      });
+      case 'voff': return confirmBox('Turn off your view-only link?', 'Anyone using it will no longer see your list. You can make a new link later.', 'Turn off', async () => {
+        ok(await sb.from('share_links').delete().eq('owner', uid()));
+        toast('View-only link turned off'); refresh();
+      });
       case 'cancelreq': ok(await sb.from('access_requests').delete().eq('requester', uid()).eq('owner', id)); toast('Request cancelled'); return refresh();
       case 'sendreq': {
         b.disabled = true;
@@ -596,6 +666,32 @@ function openAccount() {
       await sb.auth.signOut();
     }, '<label>Type DELETE to confirm<input id="delType" autocomplete="off"></label>');
   };
+}
+
+function openLinkYears(link) {
+  const have = new Set(link ? link.years : []);
+  const ys = ownYears();
+  if (!link) have.add(ys.includes(NOW) ? NOW : ys[0]);
+  $('#ysT').textContent = link ? 'What your link shows' : 'Make a view-only link';
+  $('#ysP').textContent = 'Pick which of your lists people with the link can see. They won\'t need an account.';
+  $('#ysList').innerHTML = ys.map(y => `<label class="inl"><input type="checkbox" value="${y}" ${have.has(y) ? 'checked' : ''}> ${y}</label>`).join('');
+  $('#ysSave').textContent = link ? 'Save' : 'Make link';
+  $('#ysErr').textContent = '';
+  $('#yearsForm').onsubmit = async e => {
+    e.preventDefault();
+    const years = [...$('#ysList').querySelectorAll('input:checked')].map(i => +i.value);
+    if (!years.length) return $('#ysErr').textContent = link ? 'Pick at least one year, or use Turn off instead.' : 'Pick at least one year.';
+    $('#ysSave').disabled = true;
+    try {
+      if (link) ok(await sb.from('share_links').update({years}).eq('owner', uid()));
+      else ok(await sb.from('share_links').insert({years}));
+      $('#yearsDlg').close();
+      toast(link ? 'Saved' : 'Link made. Copy it and send it to anyone you like.');
+      refresh();
+    } catch (er) { console.error(er); $('#ysErr').textContent = 'Couldn\'t save that. Please try again.'; }
+    $('#ysSave').disabled = false;
+  };
+  $('#yearsDlg').showModal();
 }
 
 function openYears(viewerId, approving) {

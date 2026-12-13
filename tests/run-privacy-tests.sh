@@ -11,7 +11,7 @@ RUN=()
 if [ "$(id -u)" = 0 ]; then
   id pgtest >/dev/null 2>&1 || useradd -M pgtest
   chown pgtest "$DIR"
-  chmod a+rx tests supabase && chmod a+r tests/*.sql supabase/*.sql
+  chmod a+rx tests supabase supabase/updates && chmod a+r tests/*.sql supabase/*.sql supabase/updates/*.sql
   RUN=(runuser -u pgtest --)
 fi
 trap '"${RUN[@]}" "$BIN/pg_ctl" -D "$DIR/db" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$DIR"' EXIT
@@ -22,4 +22,5 @@ trap '"${RUN[@]}" "$BIN/pg_ctl" -D "$DIR/db" stop -m immediate >/dev/null 2>&1 |
 PSQL=("${RUN[@]}" "$BIN/psql" -h "$DIR" -p "$PORT" -U postgres -d postgres -v ON_ERROR_STOP=1 -q -X)
 "${PSQL[@]}" -f tests/mock-supabase.sql >/dev/null
 "${PSQL[@]}" -f supabase/schema.sql >/dev/null
+for f in supabase/updates/*.sql; do "${PSQL[@]}" -f "$f" >/dev/null; done
 "${PSQL[@]}" -t -A -f tests/privacy-tests.sql
